@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How far is the nearest hospital?</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  :root { --ink:#12343b; --paper:#f4f8f8; --cover:#0f8b8d; --gap:#b3261e; color-scheme:light; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; }
+  body { display:flex; flex-direction:column; font-family:system-ui,sans-serif; color:var(--ink); background:var(--paper); }
+  header { padding:12px 16px; }
+  h1 { margin:0 0 8px; font-size:1.4rem; }
+  label { display:inline-flex; gap:8px; align-items:center; }
+  #status { margin:8px 0 0; font-weight:600; min-height:1.3em; }
+  #map { flex:1; min-height:300px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>How far is the nearest hospital?</h1>
+  <label>Coverage radius <input id="radius" type="range" min="500" max="3000" step="250" value="1000"> <output id="km">1 km</output></label>
+  <p id="status" aria-live="polite">Loading hospitals…</p>
+</header>
+<div id="map"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+// Change these two values to map another city: south,west,north,east
+const BBOX = [12.83, 77.45, 13.14, 77.78];
+const AMENITY = "hospital";   // try "school" or "pharmacy" (also update the page text)
+
+const map = L.map("map", { preferCanvas: true }).fitBounds([[BBOX[0], BBOX[1]], [BBOX[2], BBOX[3]]]);
+// Free key from https://carto.com/basemaps/apikey (leave empty to keep the local-language map)
+const CARTO_KEY = "";
+L.tileLayer(CARTO_KEY
+  ? `https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png?key=${CARTO_KEY}`
+  : "https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  attribution: "© OpenStreetMap contributors" + (CARTO_KEY ? " © CARTO" : ""), maxZoom: 19
+}).addTo(map);
+
+const $ = id => document.getElementById(id);
+let places = [], circles = [], picked;
+
+async function load() {
+  const query = `[out:json][timeout:60];nwr["amenity"="${AMENITY}"](${BBOX});out center;`;
+  try {
+    // Use the saved copy if there is one, otherwise ask Overpass live
+    let res = await fetch("hospitals.json").catch(() => null);
+    if (!res?.ok) res = await fetch("https://overpass-api.de/api/interpreter", {
+      method: "POST", body: new URLSearchParams({ data: query })
+    });
+    if (!res.ok) throw new Error(res.status);
+    const data = await res.json();
+    places = data.elements.map(e => ({
+      name: e.tags?.["name:en"] || e.tags?.name || "Unnamed " + AMENITY,
+      at: L.latLng(e.lat ?? e.center.lat, e.lon ?? e.center.lon)
+    }));
+    if (!places.length) throw new Error("no results");
+    draw();
+    $("status").textContent = `${places.length} hospitals loaded. Click the map to check a spot.`;
+  } catch (err) {
+    $("status").textContent = `Couldn’t load hospitals (${err.message}). Wait a minute, then reload.`;
+  }
+}
+
+function draw() {
+  const r = Number($("radius").value);
+  circles.forEach(c => c.remove());
+  circles = places.flatMap(p => {
+    const label = document.createElement("span");
+    label.textContent = p.name;
+    return [
+      L.circle(p.at, { radius: r, stroke: false, fillColor: "#0f8b8d", fillOpacity: 0.15, interactive: false }).addTo(map),
+      L.circleMarker(p.at, { radius: 4, color: "#12343b", fillOpacity: 1, bubblingMouseEvents: false }).bindPopup(label).addTo(map)
+    ];
+  });
+  if (picked) check(picked.getLatLng());
+}
+
+function check(point) {
+  if (!places.length) return;
+  const nearest = places.map(p => ({ ...p, d: map.distance(point, p.at) })).sort((a, b) => a.d - b.d)[0];
+  const inside = nearest.d <= Number($("radius").value);
+  picked?.remove();
+  picked = L.circleMarker(point, { radius: 9, color: inside ? "#0f8b8d" : "#b3261e", fillOpacity: 0.8 }).addTo(map);
+  $("status").textContent = `${inside ? "Covered" : "Not covered"}: ${nearest.name} is ${(nearest.d / 1000).toFixed(2)} km away in a straight line.`;
+}
+
+$("radius").addEventListener("input", e => {
+  $("km").textContent = e.target.value / 1000 + " km";
+  draw();
+});
+map.on("click", e => check(e.latlng));
+load();
+</script>
+</body>
+</html>
